@@ -631,6 +631,7 @@ app.post('/api/wallet/withdraw-request', async (req, res) => {
     } catch (e) { res.status(500).json({ success: false }); }
 });
 
+// ✅ የተስተካከለ: የዕለት ቦነስ በቀን አንድ ጊዜ ብቻ እንዲሰጥ
 app.get('/api/wallet/me', async (req, res) => {
     try {
         const user = authFromHeaders(req);
@@ -850,6 +851,7 @@ io.on('connection', (socket) => {
         socket.emit('init_state', { phase: gameState.phase, takenCards: Object.keys(gameState.takenCards).map(Number), myCards, calledNumbers: gameState.calledNumbers, remainingTime, currentCall: gameState.currentCall, maxCards: gameState.settings.maxCards, totalPlayers: visualTotal, totalCards: Object.keys(gameState.takenCards).length });
     });
 
+    // ✅ የተስተካከለ: Play Wallet ሲያልቅ ከ Win Wallet መጠቀም እንዲችል
     socket.on('select_card', async (data) => {
         try {
             if (!socket.verifiedId) return socket.emit('card_error', { message: 'ያልተረጋገጠ ተጠቃሚ' });
@@ -859,15 +861,35 @@ io.on('connection', (socket) => {
 
             if (data.action === 'select') {
                 if (gameState.takenCards[cardNum]) return socket.emit('card_error', { message: '❌ ይህ ካርቴላ በሌላ ተጫዋች ተይዟል!' });
-                let updated = await User.findOneAndUpdate({ id: String(socket.verifiedId), play_balance: { $gte: CARD_PRICE } }, { $inc: { play_balance: -CARD_PRICE } }, { new: true });
-                if (!updated) return socket.emit('card_error', { message: '❌ ቀሪ ሂሳብ በቂ አይደለም!' });
+                
+                // 1. መጀመሪያ ከ Play Wallet ለመቀነስ ሙከራ ማድረግ
+                let updated = await User.findOneAndUpdate(
+                    { id: String(socket.verifiedId), play_balance: { $gte: CARD_PRICE } }, 
+                    { $inc: { play_balance: -CARD_PRICE } }, 
+                    { new: true }
+                );
+                
+                // 2. Play Wallet በቂ ካልሆነ ከ Win Wallet መቀነስ
+                if (!updated) {
+                    updated = await User.findOneAndUpdate(
+                        { id: String(socket.verifiedId), win_balance: { $gte: CARD_PRICE } }, 
+                        { $inc: { win_balance: -CARD_PRICE } }, 
+                        { new: true }
+                    );
+                }
+
+                // 3. ሁለቱም በቂ ካልሆኑ ስህተት መመለስ
+                if (!updated) return socket.emit('card_error', { message: '❌ ቀሪ ሂሳብ በቂ አይደለም! (Play ወይም Win Wallet)' });
+
                 gameState.takenCards[cardNum] = { userId: socket.verifiedId, isBot: false }; 
                 socket.emit('wallet_updated', {});
                 const cardCols = getCardCols(cardNum);
                 cardCols.forEach(col => { col.forEach(num => { if (num !== 'FREE') { if (!gameState.numberToCardsMap[num]) gameState.numberToCardsMap[num] = new Set(); gameState.numberToCardsMap[num].add(cardNum); } }); });
+                
             } else if (data.action === 'deselect') {
                 if (gameState.takenCards[cardNum] && gameState.takenCards[cardNum].userId === socket.verifiedId) { 
                     delete gameState.takenCards[cardNum]; 
+                    // ሲሰረዝ ወደ Play Wallet መመለስ
                     await User.updateOne({ id: String(socket.verifiedId) }, { $inc: { play_balance: CARD_PRICE } }); 
                     socket.emit('wallet_updated', {}); 
                     const cardCols = getCardCols(cardNum);
